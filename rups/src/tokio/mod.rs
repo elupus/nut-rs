@@ -22,7 +22,7 @@ impl Connection {
         };
 
         conn.get_network_version().await?;
-        conn.login(config).await?;
+        conn.authenticate(config).await?;
 
         Ok(conn)
     }
@@ -34,7 +34,7 @@ impl Connection {
     }
 
     /// Sends username and password, as applicable.
-    async fn login(&mut self, config: &Config) -> crate::Result<()> {
+    async fn authenticate(&mut self, config: &Config) -> crate::Result<()> {
         if let Some(auth) = config.auth.clone() {
             // Pass username and check for 'OK'
             self.set_username(&auth.username).await?;

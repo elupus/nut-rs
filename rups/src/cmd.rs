@@ -1,4 +1,5 @@
 use core::fmt;
+use std::borrow::Cow;
 use std::convert::TryFrom;
 
 use crate::{ClientError, NutError, Variable, VariableDefinition, VariableRange};
@@ -10,6 +11,8 @@ pub enum Command<'a> {
     SetUsername(&'a str),
     /// Passes the login password.
     SetPassword(&'a str),
+    /// Registers this client as powered by the UPS.
+    Login(&'a str),
     /// Queries for a list. Allows for any number of arguments, which forms a single query.
     List(&'a [&'a str]),
     /// Tells upsd to switch to TLS, so all future communications will be encrypted.
@@ -32,6 +35,7 @@ impl<'a> Command<'a> {
             Self::Get(_) => "GET",
             Self::SetUsername(_) => "USERNAME",
             Self::SetPassword(_) => "PASSWORD",
+            Self::Login(_) => "LOGIN",
             Self::List(_) => "LIST",
             Self::StartTLS => "STARTTLS",
             Self::NetworkVersion => "NETVER",
@@ -48,6 +52,7 @@ impl<'a> Command<'a> {
             Self::Get(cmd) => cmd.to_vec(),
             Self::SetUsername(username) => vec![username],
             Self::SetPassword(password) => vec![password],
+            Self::Login(ups_name) => vec![ups_name],
             Self::List(query) => query.to_vec(),
             #[cfg(feature = "write")]
             Self::Run(cmd, param) => param
@@ -58,11 +63,29 @@ impl<'a> Command<'a> {
     }
 }
 
+/// Quotes an argument if needed. The server only knows double quotes and backslashes.
+fn quote(arg: &str) -> Cow<'_, str> {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "_-.,:/@%+".contains(c);
+    if !arg.is_empty() && arg.chars().all(is_plain) {
+        return Cow::Borrowed(arg);
+    }
+    let mut escaped = String::new();
+    for c in arg.chars() {
+        if "\\\"#".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    Cow::Owned(format!("\"{}\"", escaped))
+}
+
 impl<'a> fmt::Display for Command<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut args = self.args();
-        args.insert(0, self.name());
-        write!(f, "{}", shell_words::join(args))
+        write!(f, "{}", self.name())?;
+        for arg in self.args() {
+            write!(f, " {}", quote(arg))?;
+        }
+        Ok(())
     }
 }
 
@@ -859,6 +882,12 @@ implement_action_commands! {
         Command::SetPassword(password)
     }
 
+    /// Registers this client as powered by the UPS, so that the primary waits for it to
+    /// disconnect before cutting the power. Requires a username and password.
+    pub fn login(ups_name: &str) {
+        Command::Login(ups_name)
+    }
+
     /// Gracefully shuts down the connection.
     pub(crate) fn logout() {
         Command::Logout
@@ -890,5 +919,24 @@ impl crate::tokio::Connection {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_quoted_for_the_server() {
+        for (password, expected) in [
+            ("simple", "PASSWORD simple"),
+            ("two words", "PASSWORD \"two words\""),
+            ("it's#1", "PASSWORD \"it's\\#1\""),
+            ("a\"b\\c", "PASSWORD \"a\\\"b\\\\c\""),
+            ("", "PASSWORD \"\""),
+        ] {
+            assert_eq!(Command::SetPassword(password).to_string(), expected);
+        }
+        assert_eq!(Command::Login("ups").to_string(), "LOGIN ups");
     }
 }
